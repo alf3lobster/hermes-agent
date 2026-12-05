@@ -59,6 +59,7 @@ def _native_messaging_ingress_for_event(event: Any) -> bool:
         viewer_turn.get() is None
         and isinstance(event, MessageEvent)
         and not bool(getattr(event, "internal", False))
+        and getattr(event, "synthetic_user_turn", False) is not True
         and isinstance(message_id, (str, int))
         and bool(str(message_id).strip())
     )

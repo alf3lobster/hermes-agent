@@ -137,6 +137,10 @@ class MessageEvent:
     # unknown). For adapters whose ``media_urls`` are random cache names (relay); the name is
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
+    # True only for a local turn rebuilt from a native slash command (for example /queue or a
+    # /steer fallback).  It keeps the user's durable admission and callback, but it is not the
+    # original native message and therefore cannot mint fresh user-ingress authority.
+    synthetic_user_turn: bool = False
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)

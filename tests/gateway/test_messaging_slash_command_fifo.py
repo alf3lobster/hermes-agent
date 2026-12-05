@@ -132,6 +132,26 @@ async def test_busy_queue_runs_after_the_turn_already_admitted(monkeypatch, mode
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['/queue C', '/steer C'])
+async def test_busy_rewrite_persists_its_synthetic_origin(monkeypatch, command):
+    """A restart must not turn a queued command rewrite back into apparent native ingress."""
+    from gateway.platforms.event import MessageEvent, MessageType
+    from hermes_state_runtime import list_session_admissions
+
+    rig = await _start_a(monkeypatch, 'queue')
+    await rig.adapter.handle_message(MessageEvent(
+        text=command, message_type=MessageType.COMMAND, source=rig.source, message_id='C',
+    ))
+    await async_wait_until(lambda: 'C' in _rows(rig), what='the rewritten command to persist')
+    sid = rig.runner.session_store.peek_session_id(rig.key)
+    row = next(row for row in list_session_admissions(
+        rig.authority.db, session_id=sid, pending_only=False,
+    ) if row['request_id'] == 'C')
+    assert row['payload']['native_text_v1']['event']['synthetic_user_turn'] is True
+    rig.finish.set()
+
+
+@pytest.mark.asyncio
 async def test_busy_skill_slash_runs_after_the_turn_already_admitted(monkeypatch):
     _skill(monkeypatch)
     order = await _run_a_then(monkeypatch, 'queue', '/demo C')
@@ -225,9 +245,9 @@ async def test_an_admitted_turn_never_answers_a_pending_prompt(monkeypatch, prom
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('command', ['/queue C', '/steer C'])  # no agent can steer: the queue fallback
-async def test_queued_turn_keeps_the_relay_callback(monkeypatch, command):
+async def test_queued_turn_keeps_the_relay_callback_without_laundering_native_ingress(monkeypatch, command):
     """The rebuilt turn carries the command's authenticated relay callback, so a relay-fronted chat
-    can queue; the strict identity check in ``capture_provenance`` still holds."""
+    can queue; it remains explicitly synthetic and cannot mint native user-ingress authority."""
     from pathlib import Path
     from unittest.mock import AsyncMock
     from gateway import session_ingress_context as ctx
@@ -236,7 +256,7 @@ async def test_queued_turn_keeps_the_relay_callback(monkeypatch, command):
     from gateway.run_busy import GatewayBusySessionMixin
     from gateway.session import SessionSource
 
-    accepted, transport, home = [], object(), Path.cwd()
+    accepted, provenance, transport, home = [], [], object(), Path.cwd()
 
     class Runner(GatewayBusySessionMixin):
         session_authority = SimpleNamespace(route_epoch=lambda route: 0)
@@ -252,9 +272,15 @@ async def test_queued_turn_keeps_the_relay_callback(monkeypatch, command):
     runner = Runner()
 
     async def handler(event):  # the observer's message handler: native callback, then provenance
+        from gateway.run_turn import _native_messaging_ingress_for_event
+
         with ctx.native_callback(runner, event, home):
             ctx.capture_provenance(runner, event)
         accepted.append(event.text)
+        provenance.append((
+            getattr(event, 'synthetic_user_turn', False),
+            _native_messaging_ingress_for_event(event),
+        ))
     adapter = SimpleNamespace(_transport=transport, _background_tasks=set(), gateway_runner=None, name='relay',
                               _message_handler=handler, _release_turn_marker=AsyncMock(),
                               _unwrap_ephemeral=lambda response: (response, 0))
@@ -266,6 +292,7 @@ async def test_queued_turn_keeps_the_relay_callback(monkeypatch, command):
     with ctx.relay_callback(transport, original), ctx.native_callback(runner, original, home):
         await method(original, 'chat', source)
     assert accepted == ['C']
+    assert provenance == [(True, False)]
 
 
 @pytest.mark.asyncio
