@@ -62,6 +62,16 @@ def _genuine_messaging_ingress(ctx: Any, api: Any) -> bool:
     )
 
 
+def _source_turn_author(source) -> dict:
+    """Preserve an exact bot Boolean; malformed transport metadata is never human authority."""
+    is_bot = getattr(source, "is_bot", None)
+    return {
+        "id": source.user_id or None,
+        "name": source.user_name or None,
+        "is_bot": is_bot if type(is_bot) is bool else None,
+    }
+
+
 def _renders_exec_approval_buttons(adapter_cls: type) -> bool:
     """True when the adapter class renders native approval buttons. BasePlatformAdapter subclasses
     say so through ``supports_exec_approval_buttons``; anything else (test doubles, relay-style
@@ -1005,8 +1015,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # Sent on every transport: a provider gating durable writes needs the bot flag in a DM too.
                 from gateway.session_ingress import admission_author
                 turn_author = (api.get('turn_author') if api is not None else
-                    admission_author.get() or {"id": ctx.source.user_id or None, "name": ctx.source.user_name or None,
-                                               "is_bot": bool(getattr(ctx.source, "is_bot", False))})
+                    admission_author.get() or _source_turn_author(ctx.source))
                 kwargs["turn_author"] = turn_author
             if _accepts_keyword(agent.run_conversation, "genuine_user_ingress"):
                 # Positive host provenance: only a native messaging event carries a raw inbound id.

@@ -174,6 +174,17 @@ def _resume_event() -> MessageEvent:
 
 
 class TestGatewayResumeRestartsWork:
+    def test_source_turn_author_does_not_coerce_malformed_bot_flags(self):
+        from gateway.run_turn_runner import _source_turn_author
+
+        source = _resume_event().source
+        for value in (None, 0, 1, "", "false", object()):
+            source.is_bot = value  # type: ignore[assignment]
+            assert _source_turn_author(source)["is_bot"] is None
+        for value in (False, True):
+            source.is_bot = value
+            assert _source_turn_author(source)["is_bot"] is value
+
     def test_native_callback_stamps_only_original_native_events(self, tmp_path):
         from gateway.session_ingress_context import native_callback
 

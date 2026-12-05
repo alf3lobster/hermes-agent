@@ -103,6 +103,19 @@ async def test_native_codec_closed_metadata_contract_and_reply_expected(tmp_path
         producer_payload['native_text_v1']['source']['platform'] = 'a2a'
         restored_producer = restore_native(producer_payload)
         assert restored_producer.native_messaging_ingress is False
+        malformed_source = replace(event.source, is_bot=0)
+        with pytest.raises(RuntimeStoreError, match='invalid_params'):
+            snapshot_native(runner, replace(event, source=malformed_source))
+        malformed_payload = snapshot_native(runner, event)
+        malformed_payload['native_text_v1']['source']['is_bot'] = 0
+        with pytest.raises(RuntimeStoreError, match='invalid_params'):
+            restore_native(malformed_payload)
+        from gateway.session_envelope import _legacy_native_retry_payload
+        current = snapshot_native(runner, replace(event, native_messaging_ingress=True))
+        current['native_text_v1']['provenance'] = {'callback': 'proof'}
+        legacy = _legacy_native_retry_payload(current)
+        assert 'provenance' not in legacy['native_text_v1']
+        assert 'native_messaging_ingress' not in legacy['native_text_v1']['event']
         refused = [{'whatsapp_native_type': 'x', 'internal': True}, {'gateway_session_id': 's'},
                    {'_authorization_profile_home': '/x'}, {'arbitrary': 1}, {'whatsapp_native_type': 'x' * 65},
                    {'whatsapp_native': {'gateway_session_id': 's'}}, {'whatsapp_from_owner': 'yes'},

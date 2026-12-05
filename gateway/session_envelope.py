@@ -148,6 +148,8 @@ def _event_clause(runner, event, provenance, fresh_roles):
 
 def _validate_native(runner, event, provenance=None, fresh_roles=False):
     source = event.source
+    if type(source.is_bot) is not bool:
+        _refuse(event, 'invalid_params', 'is_bot')
     if (clause := _event_clause(runner, event, provenance, fresh_roles)) is not None:
         _refuse(event, 'invalid_params', clause)
     if provenance is not None:
@@ -185,6 +187,15 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
     if adapter is None or runner._adapter_for_source(restored_source) is not adapter:
         _refuse(event, 'not_found', 'adapter' if adapter is None else 'adapter_mismatch')
     return encoded_source
+
+
+def _legacy_native_retry_payload(payload):
+    """Shape used before positive native-ingress provenance changed admission fingerprints."""
+    legacy = deepcopy(payload)
+    envelope = legacy['native_text_v1']
+    envelope.pop('provenance', None)
+    envelope['event'].pop('native_messaging_ingress', None)
+    return legacy
 
 
 def snapshot_native(runner, event):
@@ -283,8 +294,7 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         authority = active_authority(runner)
         entry = runner.session_store.lookup_by_session_key(envelope['route'])
         if entry is not None:
-            legacy = deepcopy(payload)
-            legacy['native_text_v1'].pop('provenance')
+            legacy = _legacy_native_retry_payload(payload)
             for row in list_session_admissions(authority.db, session_id=entry.session_id, pending_only=False):
                 if row['request_id'] == event.message_id and row['payload'] == legacy:
                     return legacy
@@ -295,8 +305,11 @@ def restore_native_source(payload, runner=None):
     """restore_native's source (provenance included) without re-verifying the captured media:
     admission needs only the route; execution's restore_native still checks every byte."""
     envelope = payload['native_text_v1']
-    source = SessionSource.from_dict(envelope['source'])
-    source.is_bot = envelope['source']['is_bot']
+    encoded_source = envelope.get('source', {})
+    if type(encoded_source.get('is_bot')) is not bool:
+        raise RuntimeStoreError('invalid_params', field='is_bot')
+    source = SessionSource.from_dict(encoded_source)
+    source.is_bot = encoded_source['is_bot']
     # Private descriptor requests a fresh check, never supplies the verdict.
     source.role_authorized = envelope.get('reauthorize') == 'roles'
     if 'provenance' in envelope:
