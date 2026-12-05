@@ -23,6 +23,12 @@ _HUMAN_MESSAGING_PLATFORMS = frozenset({
 })
 
 
+def is_human_messaging_source(source) -> bool:
+    platform = getattr(source, 'platform', None)
+    platform_name = getattr(platform, 'value', platform)
+    return isinstance(platform_name, str) and platform_name in _HUMAN_MESSAGING_PLATFORMS
+
+
 @contextmanager
 def relay_callback(transport, event):
     # Only the authenticated WS reader installs this; wire fields cannot mint it.
@@ -86,16 +92,20 @@ def register_transport_home(runner, profile, home):
 
 @contextmanager
 def native_callback(runner, event, transport_home, profile=None):
+    # Constructor fields and restored envelopes are data, never proof. Every callback starts
+    # denied and only this authenticated human-transport boundary may mint the marker.
+    if event is not None:
+        event.native_messaging_ingress = False
     if transport_home is None:
         if getattr(runner, 'session_authority', None) is not None:
             raise RuntimeStoreError('profile_mismatch')
         yield
         return
-    platform = getattr(getattr(event, 'source', None), 'platform', None)
-    platform_name = getattr(platform, 'value', platform)
+    if event is None:
+        yield
+        return
     event.native_messaging_ingress = (
-        isinstance(platform_name, str)
-        and platform_name in _HUMAN_MESSAGING_PLATFORMS
+        is_human_messaging_source(getattr(event, 'source', None))
         and not bool(getattr(event, 'internal', False))
         and getattr(event, 'synthetic_user_turn', False) is not True
         and getattr(event, 'inherit_channel_pin', False) is not True

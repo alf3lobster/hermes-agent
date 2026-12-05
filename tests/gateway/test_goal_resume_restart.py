@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import queue
 import uuid
+from dataclasses import replace
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -191,6 +192,10 @@ class TestGatewayResumeRestartsWork:
         with native_callback(runner, producer, tmp_path):
             assert producer.native_messaging_ingress is False
 
+        producer.native_messaging_ingress = True
+        with native_callback(SimpleNamespace(session_authority=None), producer, None):
+            assert producer.native_messaging_ingress is False
+
     def test_goal_kickoff_is_synthetic_even_when_it_keeps_the_native_message_id(self):
         runner, adapter = _make_runner()
         event = _resume_event()
@@ -236,6 +241,9 @@ class TestGatewayResumeRestartsWork:
         )
         native.native_messaging_ingress = True
         assert _native_messaging_ingress_for_event(native) is True
+        non_human = replace(native, source=replace(native.source, platform=Platform("a2a")))
+        assert non_human.native_messaging_ingress is True
+        assert _native_messaging_ingress_for_event(non_human) is False
         assert _native_messaging_ingress_for_event(MessageEvent(
             text="non-native row", source=pending.source, message_id="hosted:task-1",
         )) is False

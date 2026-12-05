@@ -258,7 +258,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         envelope['event']['inherit_channel_pin'] = True
     if event.synthetic_user_turn is True:
         envelope['event']['synthetic_user_turn'] = True
-    if event.native_messaging_ingress is True:
+    from gateway.session_ingress_context import is_human_messaging_source
+    if event.native_messaging_ingress is True and is_human_messaging_source(event.source):
         envelope['event']['native_messaging_ingress'] = True
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
@@ -318,6 +319,9 @@ def restore_native(payload, runner=None):
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),
                         **deepcopy(envelope['event']))
+    from gateway.session_ingress_context import is_human_messaging_source
+    if not is_human_messaging_source(source):
+        event.native_messaging_ingress = False
     if 'automation' in envelope:
         event.internal = True
         if envelope['automation'].get('heartbeat'):

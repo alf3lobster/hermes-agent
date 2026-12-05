@@ -54,10 +54,12 @@ logger = logging.getLogger("gateway.run")
 def _native_messaging_ingress_for_event(event: Any) -> bool:
     """Return positive provenance only for a real, non-internal platform message event."""
     from gateway.session_ingress import viewer_turn
+    from gateway.session_ingress_context import is_human_messaging_source
     message_id = getattr(event, "message_id", None)
     return (
         viewer_turn.get() is None
         and isinstance(event, MessageEvent)
+        and is_human_messaging_source(getattr(event, "source", None))
         and getattr(event, "native_messaging_ingress", False) is True
         and not bool(getattr(event, "internal", False))
         and getattr(event, "synthetic_user_turn", False) is not True

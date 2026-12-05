@@ -99,6 +99,10 @@ async def test_native_codec_closed_metadata_contract_and_reply_expected(tmp_path
         assert 'reply_expected' not in snapshot_native(runner, event)['native_text_v1']['event']
         for value in (False, True):
             assert restore_native(snapshot_native(runner, replace(event, reply_expected=value))).reply_expected is value
+        producer_payload = snapshot_native(runner, replace(event, native_messaging_ingress=True))
+        producer_payload['native_text_v1']['source']['platform'] = 'a2a'
+        restored_producer = restore_native(producer_payload)
+        assert restored_producer.native_messaging_ingress is False
         refused = [{'whatsapp_native_type': 'x', 'internal': True}, {'gateway_session_id': 's'},
                    {'_authorization_profile_home': '/x'}, {'arbitrary': 1}, {'whatsapp_native_type': 'x' * 65},
                    {'whatsapp_native': {'gateway_session_id': 's'}}, {'whatsapp_from_owner': 'yes'},
