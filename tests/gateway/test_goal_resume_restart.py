@@ -186,6 +186,11 @@ class TestGatewayResumeRestartsWork:
         with native_callback(runner, synthetic, tmp_path):
             assert synthetic.native_messaging_ingress is False
 
+        producer = _resume_event()
+        producer.source.platform = Platform("a2a")
+        with native_callback(runner, producer, tmp_path):
+            assert producer.native_messaging_ingress is False
+
     def test_goal_kickoff_is_synthetic_even_when_it_keeps_the_native_message_id(self):
         runner, adapter = _make_runner()
         event = _resume_event()

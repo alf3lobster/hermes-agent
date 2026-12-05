@@ -13,6 +13,15 @@ from hermes_state_runtime import RuntimeStoreError
 _callback: ContextVar[tuple | None] = ContextVar('native_ingress_callback', default=None)
 _relay_callback: ContextVar[tuple | None] = ContextVar('relay_ingress_callback', default=None)
 
+# Positive capability list: producer/feed/plugin transports stay excluded unless they are
+# deliberately reviewed and admitted here as human-messaging surfaces.  A generic native
+# callback is necessary provenance, but it is not by itself proof of a human transport.
+_HUMAN_MESSAGING_PLATFORMS = frozenset({
+    'bluebubbles', 'dingtalk', 'discord', 'email', 'feishu', 'imessage',
+    'mattermost', 'matrix', 'qqbot', 'signal', 'slack', 'sms', 'telegram',
+    'wecom', 'wecom_callback', 'whatsapp', 'whatsapp_cloud', 'weixin', 'yuanbao',
+})
+
 
 @contextmanager
 def relay_callback(transport, event):
@@ -85,8 +94,8 @@ def native_callback(runner, event, transport_home, profile=None):
     platform = getattr(getattr(event, 'source', None), 'platform', None)
     platform_name = getattr(platform, 'value', platform)
     event.native_messaging_ingress = (
-        isinstance(platform_name, str) and bool(platform_name)
-        and platform_name not in {'api_server', 'webhook', 'msgraph_webhook', 'local'}
+        isinstance(platform_name, str)
+        and platform_name in _HUMAN_MESSAGING_PLATFORMS
         and not bool(getattr(event, 'internal', False))
         and getattr(event, 'synthetic_user_turn', False) is not True
         and getattr(event, 'inherit_channel_pin', False) is not True

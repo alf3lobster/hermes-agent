@@ -1557,12 +1557,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         (auth runs against the profile's own allowlist, same as the cold-path message handler)."""
         from gateway.run import _async_profile_runtime_scope
         profile_home = self._routed_profile_home(profile_name)
+        from gateway.session_ingress_context import native_callback
+        transport_home = None if profile_home is UNRESOLVED_PROFILE_HOME else profile_home
 
         async def _handler(event, _session_key):
             identity = self._canonicalize(event.source, transport_profile=profile_name)
-            async with self._async_scope_or_null(
-                    _async_profile_runtime_scope, self._routed_runtime_home(identity, profile_home)):
-                return await self._handle_active_session_busy_message(event, self._session_key_for_source(event.source))
+            with native_callback(self, event, transport_home, profile_name):
+                async with self._async_scope_or_null(
+                        _async_profile_runtime_scope, self._routed_runtime_home(identity, profile_home)):
+                    return await self._handle_active_session_busy_message(
+                        event, self._session_key_for_source(event.source))
 
         return _handler
 
@@ -1596,10 +1600,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             profile_home = self._admit_primary_source(source, default_home)
             if profile_home is None:
                 return True  # rejected route: swallow, same disposition as the ingress gate
-            async with _async_profile_runtime_scope(profile_home):
-                return await self._handle_active_session_busy_message(
-                    event, self._session_key_for_source(source)
-                )
+            from gateway.session_ingress_context import native_callback
+            with native_callback(self, event, default_home):
+                async with _async_profile_runtime_scope(profile_home):
+                    return await self._handle_active_session_busy_message(
+                        event, self._session_key_for_source(source)
+                    )
 
         return _handler
 
@@ -1632,9 +1638,14 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         body is marked at entry (``launch_body``): a turn already running when a second profile
         switches this gateway to multiplexing keeps resolving its launch credentials."""
         from tui_gateway.launch_profile_policy import launch_body
+        from gateway.run import get_hermes_home
+        from gateway.session_ingress_context import native_callback, register_transport_home
+        default_home = Path(get_hermes_home())
+        register_transport_home(self, None, default_home)
 
         async def _handler(*args):
-            with launch_body(), self._standalone_launch_scope():
+            event = args[0] if args else None
+            with native_callback(self, event, default_home), launch_body(), self._standalone_launch_scope():
                 return await handler(*args)
 
         return _handler

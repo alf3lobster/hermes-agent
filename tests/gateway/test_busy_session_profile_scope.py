@@ -75,6 +75,7 @@ async def test_busy_handler_authorizes_against_secondary_profile_allowlist(mux_h
     # (see gateway/run_busy.py::_handle_active_session_busy_message's first
     # check) without pulling in queueing/steer machinery unrelated to the bug.
     async def _stub_busy_message(event, session_key):
+        assert event.native_messaging_ingress is True
         return runner._is_user_authorized(event.source)
 
     runner._handle_active_session_busy_message = _stub_busy_message
