@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import model_tools
 from agent import tool_executor
 from agent.agent_runtime_helpers import invoke_tool
-from tools import approval_context
+from approval import context as approval_context
+from tools import calls as tool_calls
 from tools.registry import ToolRegistry
 
 
@@ -85,7 +86,7 @@ def test_executor_supplies_trusted_telegram_continuation_context(monkeypatch):
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
             runtime_context=runtime_identity,
         ):
-            result = model_tools._execute_tool(
+            result = tool_calls._execute_tool(
                 "piperis_calendar_write",
                 {"operation": "update", "authority_id": "auth-1"},
                 {"operation": "update", "authority_id": "auth-1"},
@@ -153,7 +154,7 @@ def test_registry_handler_in_another_thread_consumes_continuation_once(monkeypat
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
             runtime_context=runtime_identity,
         ):
-            result = model_tools._execute_tool(
+            result = tool_calls._execute_tool(
                 "piperis_calendar_write",
                 {"operation": "update", "authority_id": "auth-1"},
                 {"operation": "update", "authority_id": "auth-1"},
@@ -223,7 +224,7 @@ def test_continuation_receipt_rejects_copies_pickle_forgery_and_raw_dict(monkeyp
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
             runtime_context=runtime_identity,
         ):
-            result = model_tools._execute_tool(
+            result = tool_calls._execute_tool(
                 "piperis_calendar_write",
                 {"operation": "update", "authority_id": "auth-1"},
                 {"operation": "update", "authority_id": "auth-1"},
@@ -266,7 +267,7 @@ def test_unconsumed_continuation_receipt_expires_when_dispatch_ends(monkeypatch,
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
             runtime_context=runtime_identity,
         ):
-            call = lambda: model_tools._execute_tool(
+            call = lambda: tool_calls._execute_tool(
                 "piperis_calendar_write",
                 {"operation": "create", "subject": "Private block"},
                 {"operation": "create", "subject": "Private block"},
@@ -322,7 +323,7 @@ def test_execute_tool_mints_dispatch_provenance_only_inside_current_runtime(monk
             "Please delete Private block",
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
         ):
-            result = model_tools._execute_tool(
+            result = tool_calls._execute_tool(
                 "piperis_calendar_write",
                 {"operation": "delete"},
                 {"operation": "delete"},
@@ -362,7 +363,7 @@ def test_execute_tool_mints_create_dispatch_provenance_inside_current_runtime(mo
             'Add calendar event titled "Private block"',
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
         ):
-            result = model_tools._execute_tool(
+            result = tool_calls._execute_tool(
                 "piperis_calendar_write",
                 request,
                 request,
@@ -402,7 +403,7 @@ def test_execute_tool_mints_update_dispatch_provenance_inside_current_runtime(mo
             'Rename tomorrow\'s 1300 event to "new title"',
             tool_executor._DIRECT_USER_TASK_CAPABILITY,
         ):
-            result = model_tools._execute_tool(
+            result = tool_calls._execute_tool(
                 "piperis_calendar_write",
                 request,
                 request,

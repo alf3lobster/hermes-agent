@@ -10,7 +10,8 @@ from __future__ import annotations
 import copy
 import logging
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Callable
 
 from utils import base_url_host_matches
 from agent.route_binding_state import rebind_primary_credential_pool
@@ -18,7 +19,6 @@ from agent.route_binding_state import rebind_primary_credential_pool
 logger = logging.getLogger(__name__)
 
 _DEFERRED_ROUTE_CREDENTIAL = "route-preparation-uncredentialed"
-
 
 class RouteCommittedError(RuntimeError):
     """Post-publication maintenance failed; callers must not reject or reselect the route."""
@@ -81,6 +81,62 @@ def _prepared_route_client(entry: dict[str, Any], provider: str) -> Optional[Any
     if not base_url:
         return None
     return SimpleNamespace(base_url=base_url, api_key=_DEFERRED_ROUTE_CREDENTIAL)
+
+
+class RouteEntryClient(NamedTuple):
+    """The materialized client and route metadata for one fallback-shaped entry."""
+
+    client: Any
+    model: str
+    api_mode_explicit: bool
+    api_mode: str
+    pool_choice: Any = None
+
+
+def resolve_route_entry_client(
+    entry: dict[str, Any], provider: str, model: str, *, raw_codex: bool = True,
+) -> RouteEntryClient:
+    """Resolve the exact client used after a route has been restrictively published.
+
+    The live binder deliberately does not call this during preparation because provider
+    resolution can select, heal, or persist credential-pool state. Readiness probes may
+    call it directly, while the binder calls it only from post-publication maintenance.
+    """
+    from agent.auxiliary_client import resolve_provider_client
+    from agent.chat_completion_helpers import _fallback_api_mode_hint
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    from hermes_cli.runtime_provider import PoolChoice
+
+    base_url_hint = (entry.get("base_url") or "").strip() or None
+    api_key_hint = resolve_entry_api_key(entry)
+    api_mode_explicit, api_mode = _fallback_api_mode_hint(entry, provider, base_url_hint)
+    if base_url_hint and base_url_host_matches(base_url_hint, "ollama.com") and not api_key_hint:
+        from agent.secret_scope import get_secret
+        api_key_hint = get_secret("OLLAMA_API_KEY") or None
+    choice = PoolChoice(model) if provider != "moa" else None
+    client, _resolved_model = resolve_provider_client(
+        provider,
+        model=model,
+        raw_codex=raw_codex,
+        explicit_base_url=base_url_hint,
+        explicit_api_key=api_key_hint,
+        api_mode=api_mode,
+        pool_choice=choice,
+    )
+    if client is not None and provider != "moa":
+        try:
+            from hermes_cli.model_normalize import normalize_model_for_provider
+            model = normalize_model_for_provider(model, provider)
+        except Exception as norm_err:
+            logger.warning(
+                "Could not normalize fallback model %r for provider %r: %s",
+                model,
+                provider,
+                norm_err,
+            )
+    return RouteEntryClient(
+        client, model, api_mode_explicit, api_mode, choice if client is not None else None,
+    )
 
 
 def _install_prepared_route_client(agent: Any, client: Any, base_url: str, api_mode: str) -> None:
@@ -167,11 +223,6 @@ def _bind_route_entry_in_place(
         # same pins every other MoA build site uses (#112525, #112623).
         base_url, api_mode = "moa://local", "chat_completions"
     else:
-        try:
-            from hermes_cli.model_normalize import normalize_model_for_provider
-            model = normalize_model_for_provider(model, provider)
-        except Exception as norm_err:  # health: allow BLE001 -- moved verbatim from try_activate_fallback; a bad catalog entry keeps the raw id
-            logger.warning("Could not normalize fallback model %r for provider %r: %s", model, provider, norm_err)
         base_url = str(client.base_url)
         from hermes_cli.providers import is_actual_route
         if is_actual_route(provider, base_url):
@@ -179,7 +230,13 @@ def _bind_route_entry_in_place(
         elif not api_mode_explicit and api_mode == "chat_completions":
             api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
 
+    from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
+    save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
+    # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
+    agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
     agent._config_context_length = None
@@ -189,8 +246,7 @@ def _bind_route_entry_in_place(
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
-    from agent.turn_recovery_codex import reset_codex_reasoning_replay
-    reset_codex_reasoning_replay(agent)
+    reset_route_verdicts(agent)
     agent._fallback_activated = True
 
     _rebind_fallback_credential_pool(agent, provider, model, load_if_missing=False)
@@ -218,40 +274,35 @@ def _materialize_route_client_in_place(agent: Any, entry: dict[str, Any], provid
         from agent.moa_loop import bind_moa_runtime, materialize_moa_slot_runtimes
         bind_moa_runtime(agent, agent.model, owner=agent)
         materialize_moa_slot_runtimes(agent, agent.model)
+        agent._route_pool_choice = None
         return  # Every enabled advisor and aggregator is pinned before readiness.
-    from agent.auxiliary_client import resolve_provider_client
     from agent.chat_completion_helpers import (
         _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
         _update_fallback_context_compressor,
     )
-    from hermes_cli.fallback_config import resolve_entry_api_key
-
-    base_url_hint = (entry.get("base_url") or "").strip() or None
-    api_key_hint = resolve_entry_api_key(entry)
-    if base_url_hint and base_url_host_matches(base_url_hint, "ollama.com") and not api_key_hint:
-        from agent.secret_scope import get_secret
-        api_key_hint = get_secret("OLLAMA_API_KEY") or None
-    client, _resolved_model = resolve_provider_client(
-        provider,
-        model=agent.model,
-        raw_codex=True,
-        explicit_base_url=base_url_hint,
-        explicit_api_key=api_key_hint,
-        api_mode=agent.api_mode,
-    )
+    route = resolve_route_entry_client(entry, provider, agent.model)
+    client = route.client
     if client is None:
         raise RuntimeError(f"post-commit client resolution failed for {provider}")
+    agent.model = route.model
+    agent._route_pool_choice = route.pool_choice
     base_url = str(client.base_url)
-    api_mode = agent.api_mode
+    api_mode = route.api_mode
     from hermes_cli.providers import is_actual_route
     if is_actual_route(provider, base_url):
         api_mode = "chat_completions"
-    elif not entry.get("api_mode") and api_mode == "chat_completions":
+    elif not route.api_mode_explicit and api_mode == "chat_completions":
         api_mode = _fallback_api_mode_resolved(agent, provider, agent.model, base_url)
     agent.base_url, agent.api_mode = base_url, api_mode
     from agent.client_lifecycle import _swap_fallback_clients
     _swap_fallback_clients(agent, client, provider, agent.model, base_url, api_mode)
-    _rebind_fallback_credential_pool(agent, provider, agent.model)
+    choice = route.pool_choice
+    _rebind_fallback_credential_pool(
+        agent,
+        provider,
+        agent.model,
+        choice.pool if choice is not None else None,
+    )
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
     sync_credential_pool_entry_id(agent)
     agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy(
@@ -261,7 +312,13 @@ def _materialize_route_client_in_place(agent: Any, entry: dict[str, Any], provid
     _update_fallback_context_compressor(agent)
 
 
-def _materialize_route_client(agent: Any, entry: dict[str, Any], provider: str) -> None:
+def _materialize_route_client(
+    agent: Any,
+    entry: dict[str, Any],
+    provider: str,
+    *,
+    commit_pool_choice: bool,
+) -> None:
     """Install post-commit route machinery and publish readiness only when complete."""
     agent._route_client_ready = False
     try:
@@ -269,6 +326,9 @@ def _materialize_route_client(agent: Any, entry: dict[str, Any], provider: str) 
     except Exception:
         agent._route_client_ready = False
         raise
+    choice = getattr(agent, "_route_pool_choice", None)
+    if commit_pool_choice and choice is not None:
+        choice.commit()
     agent._route_client_ready = True
 
 
@@ -279,6 +339,7 @@ def bind_route_entry(
     model: str,
     *,
     admit: Optional[Callable[[Any], None]] = None,
+    commit_pool_choice: bool = True,
 ) -> Optional[tuple[str, str]]:
     """Prepare a complete route without live effects, then publish it once."""
     from hermes_cli.fallback_config import fallback_tool_policy
@@ -303,7 +364,12 @@ def bind_route_entry(
             admit(staged)
         _commit_route_agent(agent, staged)
         try:
-            _materialize_route_client(agent, entry, provider)
+            _materialize_route_client(
+                agent,
+                entry,
+                provider,
+                commit_pool_choice=commit_pool_choice,
+            )
         except Exception as exc:
             logger.warning(
                 "Fallback route committed but credential/client maintenance failed for %s/%s",
@@ -338,6 +404,8 @@ def _reinstall_runtime_snapshot_in_place(
         agent._credential_pool_entry_id = rt.get("credential_pool_entry_id")
     from agent.turn_recovery_codex import reset_codex_reasoning_replay
     reset_codex_reasoning_replay(agent)
+    from agent.route_verdicts import reset_route_verdicts
+    reset_route_verdicts(agent)
     _restore_runtime_capabilities(agent, rt)
     agent._use_prompt_caching = rt["use_prompt_caching"]
     # Default to native layout for snapshots predating the native-vs-proxy split.
@@ -456,15 +524,18 @@ def reinstall_primary_runtime(
         agent._route_client_ready = False
         _rebuild_primary_client(agent, rt, reason="restore_primary", owner=agent, mark_ready=False)
         _revalidate_committed_compression(agent)
-        if "credential_pool" not in rt:
-            # Legacy snapshots did not bind credential identity, so retain the old
-            # post-commit discovery path. Current snapshots publish the exact pool
-            # (including an intentional None) and entry ID atomically with the route;
-            # reselecting here could widen the committed endpoint or account.
-            rebind_primary_credential_pool(
-                agent, primary_provider, primary_model, matches_primary,
-                load_primary_pool, prefetched_pool, prefetched,
-            )
+        # Current snapshots publish the exact owner-scoped pool atomically with the
+        # route, then reselect within that pool before readiness. Legacy snapshots
+        # discover the primary pool post-publication instead. Neither path may expose
+        # the stale snapshot key as a ready restored runtime.
+        rebind_primary_credential_pool(
+            agent, primary_provider, primary_model, matches_primary,
+            load_primary_pool, prefetched_pool, prefetched,
+            captured_pool="credential_pool" in rt,
+        )
+        from agent.route_verdicts import restore_primary_route_verdicts
+        restore_primary_route_verdicts(agent, rt)
+        agent._explicit_route_api_key = agent._explicit_route_entry = None
         agent._primary_credential_pool = getattr(agent, "_credential_pool", None)
         agent._route_client_ready = True
     except RouteCommittedError:

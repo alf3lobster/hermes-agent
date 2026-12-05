@@ -72,6 +72,8 @@ class TestFallbackReasoningOverride:
             "base_url": "",
             "api_mode": "openai",
             "api_key": "key",
+            "credential_pool": None,
+            "credential_pool_entry_id": None,
             "client_kwargs": {},
             "use_prompt_caching": False,
             "use_native_cache_layout": False,

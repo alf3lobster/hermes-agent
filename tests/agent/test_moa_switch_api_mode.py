@@ -40,6 +40,7 @@ def _make_fake_agent():
     # this test asserts on.
     agent._reasoning_echo_flag = False
     agent._read_reasoning_echo_from_config = lambda: False
+    agent._reconcile_credits_after_switch = lambda: None
     return agent
 
 

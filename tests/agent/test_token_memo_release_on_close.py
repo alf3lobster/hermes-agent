@@ -9,6 +9,7 @@ import threading
 
 from agent.model_metadata import _MSG_TOKENS_CACHE, estimate_messages_tokens_rough
 from run_agent import AIAgent
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _pinned_ids() -> set[int]:
@@ -51,13 +52,13 @@ def test_compression_evicts_the_bodies_the_summary_replaced(tmp_path, monkeypatc
 
     from agent import conversation_compression
     from agent.conversation_compression import CompressionCommitFence
-    from hermes_state import SessionDB
+    from tests.fixtures.storage_seed import seed_session
 
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("S", source="cli")
+    db = storage_handle(tmp_path)
+    seed_session(db, "S", "cli")
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
-                        platform="cli", quiet_mode=True, session_db=db, session_id="S",
+                        platform="cli", quiet_mode=True, persistence=db, session_id="S",
                         skip_context_files=True, skip_memory=True)
     agent.context_compressor = MagicMock()
     dropped = "pre-compression tool output " * 5000
@@ -92,13 +93,18 @@ def test_compression_telemetry_does_not_pin_the_one_shot_summary_prompt():
     from agent.context_compressor_telemetry import CompressionTelemetryMixin
 
     recorder = CompressionTelemetryMixin()
-    recorder._active_compression_telemetry = {"effective_aux_context": None}
+    for name, value in {
+        "provider": "test", "model": "test-model",
+        "context_length": 100_000, "threshold_tokens": 50_000,
+    }.items():
+        setattr(recorder, name, value)
+    telemetry = recorder._begin_compression_telemetry(current_tokens=60_000)
     prompt = "summarize this serialized transcript " * 20000
 
     recorder._record_aux_compression_call(prompt_messages=[{"role": "user", "content": prompt}],
                                           max_tokens=None, duration_ms=1)
 
-    assert recorder._active_compression_telemetry["aux_prompt_tokens"] > 0
+    assert telemetry["aux_prompt_tokens"] > 0
     assert id(prompt) not in _pinned_ids()
 
 

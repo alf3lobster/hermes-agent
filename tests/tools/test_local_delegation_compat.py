@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 
 def test_per_call_provider_and_model_resolve_full_bundle(monkeypatch):
-    from tools import delegate_tool
+    from agent.subagents import spawn
 
     seen = {}
 
@@ -19,10 +19,10 @@ def test_per_call_provider_and_model_resolve_full_bundle(monkeypatch):
             "args": [],
         }
 
-    monkeypatch.setattr(delegate_tool, "_resolve_delegation_credentials", resolve)
+    monkeypatch.setattr(spawn, "_resolve_delegation_credentials", resolve)
     base = {"model": "configured-model", "provider": "configured-provider", "fallback_chain": ["safe"]}
 
-    routing, creds = delegate_tool._resolve_call_route(
+    routing, creds = spawn._resolve_call_route(
         base, SimpleNamespace(model="parent-model"), model="call-model", provider="call-provider"
     )
 
@@ -41,7 +41,7 @@ def test_per_call_provider_and_model_resolve_full_bundle(monkeypatch):
 
 
 def test_delegation_schema_advertises_string_route_overrides():
-    from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 
     properties = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
     assert properties["model"]["type"] == "string"
@@ -49,7 +49,7 @@ def test_delegation_schema_advertises_string_route_overrides():
 
 
 def test_per_call_route_overrides_own_the_whole_batch(monkeypatch):
-    from tools import delegate_tool
+    from agent.subagents import spawn
 
     seen = []
 
@@ -66,8 +66,8 @@ def test_per_call_route_overrides_own_the_whole_batch(monkeypatch):
             "args": [],
         }
 
-    monkeypatch.setattr(delegate_tool, "_resolve_delegation_credentials", resolve)
-    routes, error = delegate_tool._routes_for(
+    monkeypatch.setattr(spawn, "_resolve_delegation_credentials", resolve)
+    routes, error = spawn._routes_for(
         [{"goal": "one"}, {"goal": "two"}],
         {"model": "configured-model", "provider": "configured-provider"},
         None,
@@ -89,7 +89,7 @@ def test_per_call_route_overrides_own_the_whole_batch(monkeypatch):
 
 
 def test_heartbeat_touches_parent_immediately_before_scheduling(monkeypatch):
-    from tools import delegate_tool_child_run
+    from agent.subagents import child_run
     from agent import periodic_scheduler
 
     events = []
@@ -106,7 +106,7 @@ def test_heartbeat_touches_parent_immediately_before_scheduling(monkeypatch):
     handle = SimpleNamespace(cancel=lambda wait=0: None)
     monkeypatch.setattr(periodic_scheduler, "schedule", lambda callback, interval: events.append(("schedule", interval)) or handle)
 
-    heartbeat = delegate_tool_child_run._Heartbeat(child, parent, 0)
+    heartbeat = child_run._Heartbeat(child, parent, 0)
     heartbeat.start()
 
     assert events[0][0] == "touch"

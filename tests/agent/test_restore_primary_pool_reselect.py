@@ -166,16 +166,16 @@ class TestRestorePrimaryPoolReselect:
         assert agent._fallback_activated is False
         agent._swap_credential.assert_called_once()
 
-    def test_restore_stays_inert_when_retained_pool_has_no_selectable_entry(self):
-        """An attached primary pool without a usable selection cannot publish readiness."""
+    def test_restore_keeps_snapshot_key_when_retained_pool_has_no_selectable_entry(self):
+        """An empty informational pool leaves the snapshot credential authoritative."""
         pool = MagicMock()
         pool.provider = "openai-codex"
         pool.select.return_value = None
         agent = self._make_agent(pool)
 
-        with pytest.raises(RouteCommittedError, match="no selectable credential"):
-            agent._restore_primary_runtime()
+        assert agent._restore_primary_runtime() is True
 
-        assert agent._route_client_ready is False
+        assert agent._route_client_ready is True
         assert agent._fallback_activated is False
+        assert agent.api_key == "original-key-entry-1"
         pool.select.assert_called_once_with(model="gpt-5.5")

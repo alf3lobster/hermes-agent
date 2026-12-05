@@ -53,6 +53,9 @@ def test_reasoning_only_streak_reaches_fallback_with_one_grace_call(monkeypatch)
     agent = _build_agent(monkeypatch)
     agent.max_iterations = 3
     agent.iteration_budget = run_agent.IterationBudget(3)
+    diagnostics = []
+    agent.__dict__["quiet_mode"] = False
+    monkeypatch.setattr(agent, "_vprint", lambda message, **_kwargs: diagnostics.append(message))
     calls = _spy_fallback(agent, monkeypatch)
     api_calls = _drive(agent, monkeypatch, [
         _codex_reasoning_only_response(encrypted_content="enc_a"),
@@ -66,6 +69,8 @@ def test_reasoning_only_streak_reaches_fallback_with_one_grace_call(monkeypatch)
     assert result["completed"] is True
     assert result["final_response"] == "Fallback answered."
     assert calls == [FailoverReason.incomplete_response]
+    # The trigger survives the fallback's success in the runtime diagnostic (#152101).
+    assert any("Codex reasoning-only stall after 3 attempts" in line for line in diagnostics)
     # Three budgeted calls + exactly one grace call; the grace flag is consumed.
     assert api_calls["n"] == 4
     assert agent._budget_grace_call is False

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- the statusless transport regression belongs with the classifier's provider/error matrix.
 """Tests for agent.error_classifier — structured API error classification."""
 
 from types import SimpleNamespace

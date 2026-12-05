@@ -65,20 +65,38 @@ def rebind_primary_credential_pool(
     load_primary_pool: Any,
     prefetched_pool: Any,
     prefetched: bool,
+    *,
+    captured_pool: bool = False,
 ) -> None:
-    """Select primary credentials only after the complete primary route is already live."""
-    # This helper is used only for legacy snapshots, which carry no frozen pool
-    # authority.  Never trust the currently attached pool merely because its provider
-    # matches: a same-provider fallback may own a different account/entry ID.
-    agent._credential_pool = None
-    agent._credential_pool_entry_id = None
-    pool = prefetched_pool if prefetched else load_primary_pool()
-    if pool is None or not matches_primary(pool):
+    """Select a primary credential while the restored route is still inert.
+
+    Current snapshots publish their exact owner-scoped pool with the route. Legacy
+    snapshots have no such authority and must discover the primary pool only after
+    publication. In either case readiness remains false until selection and swapping
+    have completed, so no request can observe the snapshot key with a restored pool.
+    """
+    if captured_pool:
+        pool = getattr(agent, "_credential_pool", None)
+        if pool is None:
+            return
+        if not matches_primary(pool):
+            raise RuntimeError("captured primary credential pool does not match restored route")
+    else:
+        # Never trust a currently attached pool for a legacy snapshot merely because
+        # its provider matches: a same-provider fallback may own another account.
+        agent._credential_pool = None
+        agent._credential_pool_entry_id = None
+        pool = prefetched_pool if prefetched else load_primary_pool()
+        if pool is None or not matches_primary(pool):
+            return
+        agent._credential_pool = pool
+    if pool is None:
         return
-    agent._credential_pool = pool
-    entry = pool.select(model=primary_model or None) if pool is not None else None
+    entry = pool.select(model=primary_model or None)
     if entry is None:
-        raise RuntimeError("primary credential pool has no selectable credential")
+        # The snapshotted key remains the only credential authority. This is normal
+        # for explicit-key routes whose informational pool is empty or fully benched.
+        return
     if not (
         getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
     ):

@@ -14,11 +14,46 @@ from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, Model
 from tests.waiting import async_wait_until
 
 
+class CrashModel(Model):
+    """Model barrier that accepts authority-decorated canonical input."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if body.get('messages'):
+            self.server.requests.append(body)
+        text = next((m.get('content', '') for m in reversed(body.get('messages', []))
+                     if m['role'] == 'user'), '')
+        if 'BLOCK_STARTED' in str(text):
+            self.server.blocked.set()
+            self.server.release.wait(60)
+        message = {'role': 'assistant', 'content': 'RECOVERY_ACK_' + str(text)}
+        payload = json.dumps({
+            'id': 'local',
+            'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop'}],
+            'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
+        }).encode()
+        kind = 'application/json'
+        if body.get('stream'):
+            payload = ('data: ' + json.dumps({
+                'id': 'local',
+                'choices': [{'index': 0, 'delta': message, 'finish_reason': 'stop'}],
+            }) + '\n\ndata: [DONE]\n\n').encode()
+            kind = 'text/event-stream'
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
 def test_api_crash_queue_and_identified_result_retry(tmp_path):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700); user.mkdir()
-    peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), CrashModel)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     threading.Thread(target=peer.serve_forever, daemon=True).start()
@@ -45,8 +80,11 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
             return {('chat:' + rid.rsplit(':', 1)[1] if rid.startswith('chat:') else rid): status
                     for rid, status in db.execute('SELECT request_id,status FROM session_admissions')}
 
-    async def run(client, name, text, session):
-        async with client.post(url + '/runs', json={'input': text, 'session_id': session},
+    async def run(client, name, text, session=None):
+        body = {'input': text}
+        if session is not None:
+            body['session_id'] = session
+        async with client.post(url + '/runs', json=body,
                                headers={'Idempotency-Key': name}) as response:
             data = await response.json()
             assert response.status == 202, data
@@ -57,21 +95,11 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
 
     async def first():
         async with aiohttp.ClientSession(headers=headers) as client:
-            # Warm before the exact model barrier (onboarding may decorate first input).
-            async with client.post(url + '/chat/completions', json={'messages': [{'role': 'user', 'content': 'WARM'}]},
-                                   headers={'X-Hermes-Session-Id': 'unknown'}) as response:
-                assert response.status == 200, await response.text()
-            async def block():
-                async with client.post(url + '/chat/completions',
-                    json={'messages': [{'role': 'user', 'content': 'BLOCK_STARTED'}]},
-                    headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
-                    await response.read()
-            blocked = asyncio.create_task(block())
+            # A header-selected chat session can reuse retained history. A fresh /runs
+            # request gets its canonical run-id session and must reach the model barrier.
+            await run(client, 'started', 'BLOCK_STARTED')
             assert await asyncio.to_thread(peer.blocked.wait, 15)
-            runs['started'] = 'chat:started'
-            blocked.cancel()
-            await asyncio.gather(blocked, return_exceptions=True)
-            await run(client, 'follower', 'NEVER_REPLAY', 'unknown')
+            await run(client, 'follower', 'NEVER_REPLAY', runs['started'])
             await run(client, 'safe', 'SAFE_QUEUE', 'safe')
             assert rows()[runs['safe']] == 'queued'
             assert rows()[runs['follower']] == 'queued'
@@ -81,11 +109,8 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
             await async_wait_until(lambda: rows()[runs['safe']] == 'terminal', timeout=20, interval=.05,
                                    what='the recovered safe run to settle')
             assert rows()[runs['started']] == 'unknown' and rows()[runs['follower']] == 'queued', rows()
-            async with client.post(url + '/chat/completions',
-                json={'messages': [{'role': 'user', 'content': 'BLOCK_STARTED'}]},
-                headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
-                unknown = await response.json()
-                assert response.status == 409 and unknown['error']['code'] == 'unknown_execution', unknown
+            unknown = await run(client, 'started', 'BLOCK_STARTED')
+            assert unknown['status'] == 'unknown', unknown
             before = len(peer.requests)
             await run(client, 'safe', 'SAFE_QUEUE', 'safe')
             async with client.get(url + '/runs/' + runs['safe']) as response:
@@ -115,7 +140,8 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
         texts = [next((m.get('content', '') for m in reversed(req['messages']) if m['role'] == 'user'), '') for req in peer.requests]
         assert sum('SAFE_QUEUE' in str(t) for t in texts) == 1, texts
         assert sum('RESULT_ONCE' in str(t) for t in texts) == 1, texts
-        assert texts.count('BLOCK_STARTED') == 1 and not any('NEVER_REPLAY' in str(t) for t in texts), texts
+        assert sum('BLOCK_STARTED' in str(t) for t in texts) == 1 \
+            and not any('NEVER_REPLAY' in str(t) for t in texts), texts
         assert epochs == sorted(set(epochs)) and len(set(pids)) == 3
         print(json.dumps({'pids': pids, 'epochs': epochs, 'rows': rows(), 'inference_texts': texts}))
     finally:

@@ -1,18 +1,18 @@
-"""Tests for tools.approval.request_tool_approval — the plugin pre_tool_call
+"""Tests for approval.gate.request_tool_approval — the plugin pre_tool_call
 ``{"action": "approve"}`` escalation into the human-approval gate.
 
 These verify that a plugin-driven approval reuses the SAME machinery as a
 Tier-2 dangerous-command match: session/permanent allowlist, the CLI prompt,
-the gateway submit_pending path, cron_mode, and fail-closed timeouts.
+the gateway pending path, cron_mode, and fail-closed timeouts.
 """
 
 import pytest
 
-from tools import approval
-from tools import approval_prompt
-import tools.approval_context as tools_approval_context
-from tools import approval_context
-from tools.approval import request_tool_approval
+from approval import gate as approval
+from approval import prompt as approval_prompt
+import approval.context as tools_approval_context
+from approval import context as approval_context
+from approval.gate import request_tool_approval
 
 
 @pytest.fixture(autouse=True)
@@ -54,14 +54,35 @@ class TestRequestToolApproval:
         assert res == {"approved": True, "message": None}
 
     def test_cli_approve_once(self, monkeypatch):
+        from hermes_cli import lifecycle
+
         monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
         monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
         monkeypatch.setattr(tools_approval_context, "_is_gateway_approval_context", lambda: False)
         monkeypatch.setattr(approval, "prompt_dangerous_approval", lambda *a, **k: "once")
         monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", lambda *a, **k: "once")
-        res = request_tool_approval("write_file", "writing ~/.ssh/authorized_keys")
-        assert res["approved"] is True
-        assert res["user_approved"] is True
+        events = []
+        monkeypatch.setattr(
+            lifecycle,
+            "invoke_hook",
+            lambda hook_name, **kwargs: events.append((hook_name, kwargs)) or [],
+        )
+        tokens = approval_context.set_current_observability_context(
+            turn_id="turn-approve", tool_call_id="call-approve",
+        )
+        try:
+            res = request_tool_approval("write_file", "writing ~/.ssh/authorized_keys")
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+
+        assert res == {"approved": True, "message": None}
+        assert [name for name, _ in events] == [
+            "pre_approval_request",
+            "post_approval_response",
+        ]
+        assert events[-1][1]["choice"] == "once"
+        assert events[-1][1]["turn_id"] == "turn-approve"
+        assert events[-1][1]["tool_call_id"] == "call-approve"
 
     def test_cli_deny_blocks(self, monkeypatch):
         from hermes_cli import lifecycle

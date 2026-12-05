@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- MoA fallback restoration stays in the existing cross-provider streaming matrix.
 """Tests for streaming token delivery infrastructure.
 
 Tests the unified streaming API call, delta callbacks, tool-call

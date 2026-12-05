@@ -81,7 +81,7 @@ def test_partial_runtime_fallback_activation_fails_closed():
         _provider_fallback_tool_policy="inherit",
     )
 
-    def partial_bind(target, _entry, _provider, _model):
+    def partial_bind(target, _entry, _provider, _model, *, owner=None):
         target.model = "restricted"
         target.base_url = "https://restricted.invalid/v1"
         raise RuntimeError("injected late bind failure")
@@ -90,7 +90,7 @@ def test_partial_runtime_fallback_activation_fails_closed():
         patch("agent.fallback_cooldown.switch_deferred_by_reset", return_value=False),
         patch("agent.fallback_cooldown._arm_rate_limit_cooldown", return_value=None),
         patch("agent.chat_completion_helpers._should_skip_fallback_candidate", return_value=False),
-        patch("agent.chat_completion_helpers._fallback_chain_exhausted", return_value=False),
+        patch("agent.fallback_cooldown._fallback_chain_exhausted", return_value=False),
         patch("agent.route_binding._bind_route_entry_in_place", side_effect=partial_bind),
     ):
         assert try_activate_fallback(agent) is False
@@ -124,7 +124,7 @@ def test_committed_inert_fallback_is_not_reported_as_activated(monkeypatch):
     monkeypatch.setattr("agent.fallback_cooldown._arm_rate_limit_cooldown", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("agent.chat_completion_helpers._should_skip_fallback_candidate", lambda *_args: False)
     monkeypatch.setattr("agent.route_binding.bind_route_entry", commit_inert)
-    monkeypatch.setattr("agent.chat_completion_helpers._buffer_fallback_notice", notices)
+    monkeypatch.setattr("agent.fallback_notice.announce_fallback_switch", notices)
 
     assert try_activate_fallback(agent) is False
     assert agent.model == "restricted"
@@ -421,7 +421,7 @@ def test_committed_primary_restore_failure_closes_retry_and_credential_revert(mo
     monkeypatch.setattr("agent.fallback_cooldown._is_entitlement_rejected", lambda *_args: False)
     monkeypatch.setattr("hermes_cli.chat_catalog.is_known_non_chat_model", lambda *_args: False)
     monkeypatch.setattr("agent.agent_runtime_helpers._primary_reset_gate_blocks", lambda *_args: (False, None, False))
-    monkeypatch.setattr("agent.agent_runtime_helpers._revert_credential_rotation", revert)
+    monkeypatch.setattr("agent.agent_runtime_credentials._revert_credential_rotation", revert)
     monkeypatch.setattr("agent.route_binding.reinstall_primary_runtime", commit_then_fail)
 
     with pytest.raises(RouteCommittedError, match="client maintenance failed"):
@@ -466,7 +466,7 @@ def test_post_publication_notice_failure_keeps_committed_fallback(monkeypatch):
         patch("agent.chat_completion_helpers._should_skip_fallback_candidate", return_value=False),
         patch("agent.route_binding.bind_route_entry", side_effect=publish),
         patch(
-            "agent.chat_completion_helpers._buffer_fallback_notice",
+            "agent.fallback_notice.announce_fallback_switch",
             side_effect=RuntimeError("injected notice failure"),
         ),
     ):
@@ -499,7 +499,7 @@ def test_failed_same_provider_candidate_does_not_masquerade_as_committed(monkeyp
     )
     attempted = []
 
-    def bind(target, _entry, provider, model):
+    def bind(target, _entry, provider, model, **_kwargs):
         attempted.append(model)
         if model == "rejected":
             raise RuntimeError("candidate construction failed")
@@ -515,7 +515,7 @@ def test_failed_same_provider_candidate_does_not_masquerade_as_committed(monkeyp
     monkeypatch.setattr("agent.fallback_cooldown._arm_rate_limit_cooldown", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("agent.chat_completion_helpers._should_skip_fallback_candidate", lambda *_args: False)
     monkeypatch.setattr("agent.route_binding.bind_route_entry", bind)
-    monkeypatch.setattr("agent.chat_completion_helpers._buffer_fallback_notice", lambda *_args: None)
+    monkeypatch.setattr("agent.fallback_notice.announce_fallback_switch", lambda *_args: None)
     monkeypatch.setattr("agent.chat_completion_helpers._log_fallback_activated", lambda *_args: None)
     monkeypatch.setattr("hermes_cli.observability.shared_metrics_events.record_fallback", lambda **_kwargs: None)
 
@@ -542,7 +542,7 @@ def test_later_failed_candidate_cannot_widen_a_partially_bound_restricted_route(
     )
     attempts = 0
 
-    def fail_candidates(target, _entry, _provider, _model):
+    def fail_candidates(target, _entry, _provider, _model, *, owner=None):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -555,7 +555,7 @@ def test_later_failed_candidate_cannot_widen_a_partially_bound_restricted_route(
         patch("agent.fallback_cooldown.switch_deferred_by_reset", return_value=False),
         patch("agent.fallback_cooldown._arm_rate_limit_cooldown", return_value=None),
         patch("agent.chat_completion_helpers._should_skip_fallback_candidate", return_value=False),
-        patch("agent.chat_completion_helpers._fallback_chain_exhausted", return_value=False),
+        patch("agent.fallback_cooldown._fallback_chain_exhausted", return_value=False),
         patch("agent.route_binding._bind_route_entry_in_place", side_effect=fail_candidates),
     ):
         assert try_activate_fallback(agent) is False
@@ -756,10 +756,13 @@ def test_fallback_materialization_failure_after_client_swap_leaves_route_inert(m
     )
     monkeypatch.setattr("agent.client_lifecycle._swap_fallback_clients", lambda *_args: None)
     monkeypatch.setattr(
-        "agent.credential_pool.load_pool",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pool maintenance failed")),
+        "agent.custom_entry_pool.load_route_pool",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pool load failed")),
     )
-    monkeypatch.setattr("agent.agent_runtime_helpers.sync_credential_pool_entry_id", lambda *_args: None)
+    monkeypatch.setattr(
+        "agent.agent_runtime_helpers.sync_credential_pool_entry_id",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("pool maintenance failed")),
+    )
     monkeypatch.setattr("agent.chat_completion_helpers._update_fallback_context_compressor", lambda *_args: None)
 
     with pytest.raises(RuntimeError, match="pool maintenance failed"):
@@ -767,6 +770,7 @@ def test_fallback_materialization_failure_after_client_swap_leaves_route_inert(m
             agent,
             {"api_mode": "chat_completions"},
             "custom",
+            commit_pool_choice=True,
         )
 
     assert agent._route_client_ready is False
@@ -793,7 +797,9 @@ def test_moa_materialization_resolves_every_slot_before_readiness(monkeypatch):
     monkeypatch.setattr(moa_loop, "_resolve_preset_cached", lambda _name: (preset, {}))
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
 
-    route_binding._materialize_route_client(agent, {}, "moa")
+    route_binding._materialize_route_client(
+        agent, {}, "moa", commit_pool_choice=True,
+    )
 
     assert agent._route_client_ready is True
     assert resolve.call_count == 2
@@ -986,7 +992,7 @@ def test_post_commit_fallback_pool_failure_raises_committed_outcome(monkeypatch)
     monkeypatch.setattr(
         route_binding,
         "_materialize_route_client",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("pool maintenance failed")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pool maintenance failed")),
     )
 
     with pytest.raises(route_binding.RouteCommittedError, match="pool maintenance failed"):
@@ -1034,7 +1040,7 @@ def test_committed_fallback_failure_cannot_restore_primary_next_turn(monkeypatch
     monkeypatch.setattr("agent.chat_completion_helpers._should_skip_fallback_candidate", lambda *_args: False)
     monkeypatch.setattr("agent.route_binding.bind_route_entry", commit_then_fail)
     monkeypatch.setattr("agent.route_binding.reinstall_primary_runtime", restore)
-    monkeypatch.setattr("agent.agent_runtime_helpers._revert_credential_rotation", lambda *_args: None)
+    monkeypatch.setattr("agent.agent_runtime_credentials._revert_credential_rotation", lambda *_args: None)
 
     assert try_activate_fallback(agent) is False
     assert agent._fallback_activated is False
