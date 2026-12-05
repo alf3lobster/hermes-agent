@@ -173,6 +173,20 @@ def _resume_event() -> MessageEvent:
 
 
 class TestGatewayResumeRestartsWork:
+    def test_goal_kickoff_is_synthetic_even_when_it_keeps_the_native_message_id(self):
+        runner, adapter = _make_runner()
+        event = _resume_event()
+
+        GatewayRunner._enqueue_goal_turn(
+            runner, event, "[Starting the goal]", label="test kickoff", kickoff=True,
+        )
+
+        pending = adapter._pending_messages[_GW_KEY]
+        from gateway.run_turn import _native_messaging_ingress_for_event
+        assert pending.message_id == event.message_id
+        assert pending.synthetic_user_turn is True
+        assert _native_messaging_ingress_for_event(pending) is False
+
     @pytest.mark.asyncio
     async def test_resume_after_budget_exhaustion_enqueues_continuation(
         self, hermes_home

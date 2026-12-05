@@ -1247,9 +1247,14 @@ def build_turn_context(
     _explicit_human_author = (
         isinstance(turn_author, dict) and turn_author.get("is_bot") is False
     )
+    _hook_display_kind = (
+        persist_user_display_kind if isinstance(persist_user_display_kind, str) and persist_user_display_kind
+        else "bot" if isinstance(turn_author, dict) and turn_author.get("is_bot") is True
+        else "human"
+    )
     _hook_author = {
         "bot": turn_author.get("is_bot"),
-        "display_kind": "steer" if persist_user_display_kind == "steer" else "human",
+        "display_kind": _hook_display_kind,
     } if isinstance(turn_author, dict) and type(turn_author.get("is_bot")) is bool else None
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
@@ -1257,7 +1262,11 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
         user_originated=(_human_display_kind and _explicit_human_author),
         author=_hook_author,
-        genuine_user_ingress=(genuine_user_ingress is True),
+        genuine_user_ingress=(
+            genuine_user_ingress is True
+            and persist_user_display_kind in (None, "")
+            and _explicit_human_author
+        ),
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     compaction = CompactionOutcome(

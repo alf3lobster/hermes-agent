@@ -204,7 +204,75 @@ def test_build_turn_context_forwards_bounded_human_author_to_pre_llm_hook():
     assert pre_call.kwargs["author"] == {"bot": False, "display_kind": "steer"}
     assert pre_call.kwargs["author_is_bot"] is False
     assert pre_call.kwargs["author_display_kind"] == "steer"
+    assert pre_call.kwargs["genuine_user_ingress"] is False
+
+
+def test_genuine_ingress_accepts_only_direct_human_native_turn():
+    agent = _FakeAgent()
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as lifecycle_hook:
+        _build(
+            agent,
+            turn_author={"id": "sender", "name": "Sender", "is_bot": False},
+            genuine_user_ingress=True,
+        )
+
+    pre_call = next(call for call in lifecycle_hook.call_args_list if call.args == ("pre_llm_call",))
+    assert pre_call.kwargs["author"] == {"bot": False, "display_kind": "human"}
     assert pre_call.kwargs["genuine_user_ingress"] is True
+
+
+@pytest.mark.parametrize("turn_author", [
+    {"id": "sender", "name": "Sender", "is_bot": True},
+    {"id": "sender", "name": "Sender", "is_bot": 1},
+    {"id": "sender", "name": "Sender", "is_bot": None},
+    {"id": "sender", "name": "Sender", "is_bot": ""},
+    {"id": "sender", "name": "Sender", "is_bot": object()},
+    {"id": "sender", "name": "Sender"},
+    None,
+])
+def test_genuine_ingress_requires_an_exact_human_author(turn_author):
+    agent = _FakeAgent()
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as lifecycle_hook:
+        _build(
+            agent,
+            turn_author=turn_author,
+            genuine_user_ingress=True,
+        )
+
+    pre_call = next(call for call in lifecycle_hook.call_args_list if call.args == ("pre_llm_call",))
+    assert pre_call.kwargs["genuine_user_ingress"] is False
+
+
+def test_bot_hook_author_is_not_labeled_human():
+    agent = _FakeAgent()
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as lifecycle_hook:
+        _build(
+            agent,
+            turn_author={"id": "sender", "name": "Sender", "is_bot": True},
+            genuine_user_ingress=True,
+        )
+
+    pre_call = next(call for call in lifecycle_hook.call_args_list if call.args == ("pre_llm_call",))
+    assert pre_call.kwargs["author"] == {"bot": True, "display_kind": "bot"}
+    assert pre_call.kwargs["genuine_user_ingress"] is False
+
+
+def test_hook_author_keeps_the_actual_machinery_display_kind():
+    agent = _FakeAgent()
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as lifecycle_hook:
+        _build(
+            agent,
+            persist_user_display_kind="internal_notification",
+            turn_author={"id": "sender", "name": "Sender", "is_bot": False},
+            genuine_user_ingress=True,
+        )
+
+    pre_call = next(call for call in lifecycle_hook.call_args_list if call.args == ("pre_llm_call",))
+    assert pre_call.kwargs["author"] == {
+        "bot": False,
+        "display_kind": "internal_notification",
+    }
+    assert pre_call.kwargs["genuine_user_ingress"] is False
 
 
 def test_preflight_timeout_stops_turn_before_provider_boundary():
