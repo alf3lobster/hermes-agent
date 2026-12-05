@@ -82,6 +82,15 @@ def native_callback(runner, event, transport_home, profile=None):
             raise RuntimeStoreError('profile_mismatch')
         yield
         return
+    platform = getattr(getattr(event, 'source', None), 'platform', None)
+    platform_name = getattr(platform, 'value', platform)
+    event.native_messaging_ingress = (
+        isinstance(platform_name, str) and bool(platform_name)
+        and platform_name not in {'api_server', 'webhook', 'msgraph_webhook', 'local'}
+        and not bool(getattr(event, 'internal', False))
+        and getattr(event, 'synthetic_user_turn', False) is not True
+        and getattr(event, 'inherit_channel_pin', False) is not True
+    )
     token = _callback.set((runner, event, Path(transport_home).resolve(), profile))
     try:
         yield

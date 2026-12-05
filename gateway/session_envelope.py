@@ -258,6 +258,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         envelope['event']['inherit_channel_pin'] = True
     if event.synthetic_user_turn is True:
         envelope['event']['synthetic_user_turn'] = True
+    if event.native_messaging_ingress is True:
+        envelope['event']['native_messaging_ingress'] = True
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
     # COMMAND that passed admission is path text (``/Users/x is broken``): replay it as text.

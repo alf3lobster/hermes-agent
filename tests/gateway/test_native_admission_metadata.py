@@ -65,7 +65,7 @@ async def test_real_whatsapp_bridge_events_run_a_turn_through_native_admission(t
         return SendResult(success=True, message_id='s')
 
     async def turn(event, *_args, **_kwargs):
-        turns.append((event.text, event.metadata))
+        turns.append((event.text, event.metadata, event.native_messaging_ingress))
         execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
         return 'ok'
 
@@ -79,7 +79,7 @@ async def test_real_whatsapp_bridge_events_run_a_turn_through_native_admission(t
             await async_wait_until(lambda: len(sent) > index and not adapter._background_tasks,
                                    timeout=20, what=f'reply to {shape["nativeType"]}')
             assert sent[index] == 'ok', sent
-            assert turns[index] == (text, metadata), turns
+            assert turns[index] == (text, metadata, True), turns
     finally:
         authority.db.close()
 

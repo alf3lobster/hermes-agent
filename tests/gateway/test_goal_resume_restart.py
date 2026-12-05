@@ -173,6 +173,19 @@ def _resume_event() -> MessageEvent:
 
 
 class TestGatewayResumeRestartsWork:
+    def test_native_callback_stamps_only_original_native_events(self, tmp_path):
+        from gateway.session_ingress_context import native_callback
+
+        runner, _adapter = _make_runner()
+        native = _resume_event()
+        with native_callback(runner, native, tmp_path):
+            assert native.native_messaging_ingress is True
+
+        synthetic = _resume_event()
+        synthetic.synthetic_user_turn = True
+        with native_callback(runner, synthetic, tmp_path):
+            assert synthetic.native_messaging_ingress is False
+
     def test_goal_kickoff_is_synthetic_even_when_it_keeps_the_native_message_id(self):
         runner, adapter = _make_runner()
         event = _resume_event()
@@ -213,9 +226,14 @@ class TestGatewayResumeRestartsWork:
         assert display_kind_for_event(pending) == INTERNAL_NOTIFICATION_DISPLAY_KIND
         from gateway.run_turn_runner import _genuine_messaging_ingress
         from gateway.run_turn import _native_messaging_ingress_for_event
-        assert _native_messaging_ingress_for_event(MessageEvent(
+        native = MessageEvent(
             text="hello", source=pending.source, message_id="telegram-message-1",
-        )) is True
+        )
+        native.native_messaging_ingress = True
+        assert _native_messaging_ingress_for_event(native) is True
+        assert _native_messaging_ingress_for_event(MessageEvent(
+            text="non-native row", source=pending.source, message_id="hosted:task-1",
+        )) is False
         assert _native_messaging_ingress_for_event(MessageEvent(
             text="continued", source=pending.source, message_id="synthetic-message-1", internal=True,
         )) is False

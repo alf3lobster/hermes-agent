@@ -141,6 +141,9 @@ class MessageEvent:
     # /steer fallback).  It keeps the user's durable admission and callback, but it is not the
     # original native message and therefore cannot mint fresh user-ingress authority.
     synthetic_user_turn: bool = False
+    # Positive process/durable provenance. The authenticated adapter callback stamps the original
+    # native messaging event; owner-only admission persistence carries it across a restart.
+    native_messaging_ingress: bool = False
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
