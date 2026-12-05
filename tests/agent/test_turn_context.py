@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -151,7 +152,7 @@ def _stub_runtime_main():
 
 
 def _build(agent, **overrides):
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         agent=agent,
         user_message="hello",
         system_message=None,
@@ -182,6 +183,28 @@ def test_returns_turn_context_with_user_message_appended():
     assert isinstance(ctx.messages[-1]["timestamp"], float)
     assert ctx.current_turn_user_idx == len(ctx.messages) - 1
     assert ctx.active_system_prompt == "SYSTEM"
+
+
+def test_build_turn_context_forwards_bounded_human_author_to_pre_llm_hook():
+    agent = _FakeAgent()
+    agent.platform = "telegram"
+    agent._user_id = "6282086430"  # type: ignore[attr-defined]
+    agent._chat_id = "6282086430"  # type: ignore[attr-defined]
+    agent._chat_type = "dm"  # type: ignore[attr-defined]
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as lifecycle_hook:
+        _build(
+            agent,
+            persist_user_display_kind="steer",
+            turn_author={"id": "6282086430", "name": "Adam", "is_bot": False},
+            genuine_user_ingress=True,
+        )
+
+    pre_call = next(call for call in lifecycle_hook.call_args_list if call.args == ("pre_llm_call",))
+    assert pre_call.kwargs["user_originated"] is True
+    assert pre_call.kwargs["author"] == {"bot": False, "display_kind": "steer"}
+    assert pre_call.kwargs["author_is_bot"] is False
+    assert pre_call.kwargs["author_display_kind"] == "steer"
+    assert pre_call.kwargs["genuine_user_ingress"] is True
 
 
 def test_preflight_timeout_stops_turn_before_provider_boundary():
@@ -270,12 +293,23 @@ def test_turn_author_is_normalized_then_reaches_on_turn_start_and_the_agent_stas
     agent, mm = _agent_with_memory_manager()
 
     _build(agent, user_message="what did we decide about the deploy pipeline?",
-           turn_author={"id": " bot:al\x00pha ", "name": "Alpha", "is_bot": 1, "x": 1})
+           turn_author={"id": " bot:al\x00pha ", "name": "Alpha", "is_bot": True, "x": 1})
 
     kwargs = mm.on_turn_start.call_args.kwargs
     assert (kwargs["author_id"], kwargs["author_name"], kwargs["author_is_bot"]) == ("bot:alpha", "Alpha", True)
     # The end-of-turn sync reads this back off the agent.
     assert agent._turn_author == {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
+
+
+def test_turn_author_rejects_non_boolean_bot_flag():
+    agent, mm = _agent_with_memory_manager()
+
+    _build(agent, user_message="what did we decide about the deploy pipeline?",
+           turn_author={"id": "bot:alpha", "name": "Alpha", "is_bot": 1})
+
+    kwargs = mm.on_turn_start.call_args.kwargs
+    assert (kwargs["author_id"], kwargs["author_name"], kwargs["author_is_bot"]) == (None, None, False)
+    assert getattr(agent, "_turn_author", None) is None
 
 
 def test_turn_without_author_clears_previous_bot_author():

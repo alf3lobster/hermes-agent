@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import queue
 import uuid
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -191,6 +192,58 @@ class TestGatewayResumeRestartsWork:
         # The pause/clear stale-work guard must recognize the queued turn as
         # a synthetic goal continuation so it can be cleaned up on /goal pause.
         assert GatewayRunner._is_goal_continuation_event(pending)
+        from gateway.response_filters import (
+            INTERNAL_NOTIFICATION_DISPLAY_KIND,
+            display_kind_for_event,
+        )
+        assert display_kind_for_event(pending) == INTERNAL_NOTIFICATION_DISPLAY_KIND
+        from gateway.run_turn_runner import _genuine_messaging_ingress
+        from gateway.run_turn import _native_messaging_ingress_for_event
+        assert _native_messaging_ingress_for_event(MessageEvent(
+            text="hello", source=pending.source, message_id="telegram-message-1",
+        )) is True
+        assert _native_messaging_ingress_for_event(MessageEvent(
+            text="continued", source=pending.source, message_id="synthetic-message-1", internal=True,
+        )) is False
+        assert _native_messaging_ingress_for_event(MessageEvent(
+            text="missing id", source=pending.source, message_id="",
+        )) is False
+        from gateway.session_ingress import viewer_turn
+        viewer_token = viewer_turn.set(object())
+        try:
+            assert _native_messaging_ingress_for_event(MessageEvent(
+                text="viewer route reuse", source=pending.source, message_id="viewer-admission-1",
+            )) is False
+        finally:
+            viewer_turn.reset(viewer_token)
+        assert _genuine_messaging_ingress(
+            SimpleNamespace(inbound_message_id=None, persist_user_display_kind=INTERNAL_NOTIFICATION_DISPLAY_KIND),
+            None,
+        ) is False
+        assert _genuine_messaging_ingress(
+            SimpleNamespace(
+                inbound_message_id="telegram-message-1",
+                persist_user_display_kind=None,
+                native_messaging_ingress=True,
+            ),
+            None,
+        ) is True
+        assert _genuine_messaging_ingress(
+            SimpleNamespace(
+                inbound_message_id="telegram-message-1",
+                persist_user_display_kind=None,
+                native_messaging_ingress=False,
+            ),
+            None,
+        ) is False
+        assert _genuine_messaging_ingress(
+            SimpleNamespace(inbound_message_id="", persist_user_display_kind=None, native_messaging_ingress=True),
+            None,
+        ) is False
+        assert _genuine_messaging_ingress(
+            SimpleNamespace(inbound_message_id="viewer-message-1", persist_user_display_kind=None),
+            {"turn_author": {"is_bot": False}},
+        ) is False
 
         state = goals.GoalManager(_GW_SID).state
         assert state.status == "active"

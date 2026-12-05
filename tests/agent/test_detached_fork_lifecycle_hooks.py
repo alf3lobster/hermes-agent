@@ -103,3 +103,25 @@ def test_persisted_agent_still_fires_session_and_turn_lifecycle_hooks():
     ]
     assert context == "plugin context"
     assert output_calls == ["transform_llm_output", "post_llm_call"]
+
+
+def test_pre_llm_hook_receives_bounded_human_author_provenance():
+    agent = _agent(persist_disabled=False)
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as lifecycle_hook:
+        _collect_pre_llm_call_context(
+            agent,
+            effective_task_id="task-1",
+            turn_id="turn-1",
+            original_user_message="hello",
+            messages=[{"role": "user", "content": "hello"}],
+            conversation_history=None,
+            user_originated=True,
+            author={"bot": False, "display_kind": "human"},
+            genuine_user_ingress=True,
+        )
+
+    kwargs = lifecycle_hook.call_args.kwargs
+    assert kwargs["author"] == {"bot": False, "display_kind": "human"}
+    assert kwargs["author_is_bot"] is False
+    assert kwargs["author_display_kind"] == "human"
+    assert kwargs["genuine_user_ingress"] is True

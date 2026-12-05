@@ -849,7 +849,8 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
-    user_originated: bool,
+    user_originated: bool=False, author: Optional[dict[str, Any]]=None,
+    genuine_user_ingress: bool=False,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
@@ -875,6 +876,10 @@ def _collect_pre_llm_call_context(
             chat_id=getattr(agent, "_chat_id", None) or "",
             chat_type=getattr(agent, "_chat_type", None) or "",
             user_originated=user_originated,
+            genuine_user_ingress=genuine_user_ingress,
+            author=author,
+            author_is_bot=(author.get("bot") if isinstance(author, dict) else None),
+            author_display_kind=(author.get("display_kind") if isinstance(author, dict) else None),
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
@@ -1100,6 +1105,7 @@ def build_turn_context(
     persist_user_message: Optional[Any], persist_user_timestamp: Optional[float]=None,
     persist_user_platform_id: Optional[str]=None, *, persist_user_display_kind: Optional[str]=None,
     persist_user_display_metadata: Optional[dict[str, Any]]=None, turn_author: Optional[dict[str, Any]]=None,
+    genuine_user_ingress: bool=False,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
     set_current_write_origin, ra, moa_active: bool=False,
@@ -1241,11 +1247,17 @@ def build_turn_context(
     _explicit_human_author = (
         isinstance(turn_author, dict) and turn_author.get("is_bot") is False
     )
+    _hook_author = {
+        "bot": turn_author.get("is_bot"),
+        "display_kind": "steer" if persist_user_display_kind == "steer" else "human",
+    } if isinstance(turn_author, dict) and type(turn_author.get("is_bot")) is bool else None
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
         user_originated=(_human_display_kind and _explicit_human_author),
+        author=_hook_author,
+        genuine_user_ingress=(genuine_user_ingress is True),
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     compaction = CompactionOutcome(

@@ -50,6 +50,18 @@ _CARD_DESTINATION_REFUSALS = {
 }
 
 
+def _genuine_messaging_ingress(ctx: Any, api: Any) -> bool:
+    """Positive provenance for one native messaging event, never route reuse alone."""
+    inbound_id = getattr(ctx, "inbound_message_id", None)
+    return (
+        api is None
+        and getattr(ctx, "native_messaging_ingress", False) is True
+        and isinstance(inbound_id, str)
+        and bool(inbound_id.strip())
+        and not bool(getattr(ctx, "persist_user_display_kind", None))
+    )
+
+
 def _renders_exec_approval_buttons(adapter_cls: type) -> bool:
     """True when the adapter class renders native approval buttons. BasePlatformAdapter subclasses
     say so through ``supports_exec_approval_buttons``; anything else (test doubles, relay-style
@@ -992,9 +1004,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if _accepts_keyword(agent.run_conversation, "turn_author"):
                 # Sent on every transport: a provider gating durable writes needs the bot flag in a DM too.
                 from gateway.session_ingress import admission_author
-                kwargs["turn_author"] = (api.get('turn_author') if api is not None else
+                turn_author = (api.get('turn_author') if api is not None else
                     admission_author.get() or {"id": ctx.source.user_id or None, "name": ctx.source.user_name or None,
                                                "is_bot": bool(getattr(ctx.source, "is_bot", False))})
+                kwargs["turn_author"] = turn_author
+            if _accepts_keyword(agent.run_conversation, "genuine_user_ingress"):
+                # Positive host provenance: only a native messaging event carries a raw inbound id.
+                # API/viewer/synthetic continuation turns cannot mint this marker by reusing the route.
+                kwargs["genuine_user_ingress"] = _genuine_messaging_ingress(ctx, api)
             if ctx.title_user_message is not None:
                 kwargs["title_user_message"] = ctx.title_user_message
             if persist_user_message_override is not None:
