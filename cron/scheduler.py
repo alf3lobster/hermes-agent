@@ -2923,6 +2923,17 @@ def _record_fire_ownership_lost(
             execution_id, "Fire claim ownership lost; stale result was discarded.")
 
 
+def _is_monitor_source_failure_delivery(job: dict, final_response: str, error: str) -> bool:
+    """True only for the scheduler's own pre-agent monitor-source failure envelope."""
+    from cron.monitor import job_has_monitor
+
+    if not job_has_monitor(job):
+        return False
+    job_name = job.get("name") or job["id"]
+    expected = f"⚠ Cron monitor '{job_name}' source failed\n\n{error}\n\nTime: "
+    return final_response.startswith(expected)
+
+
 def _compose_run_delivery(
     job: dict, *, success: bool, error, final_response: str, output_file,
     agent_declared: bool = False,
@@ -2954,6 +2965,15 @@ def _compose_run_delivery(
         )
         if incident_acked:
             deliver_content = ""
+        elif _is_monitor_source_failure_delivery(job, final_response, err):
+            # The monitor gate already knows this failure's provenance. Preserve that structural
+            # diagnosis instead of feeding an HTTP status from its source through model-provider
+            # heuristics (for example, Microsoft Graph HTTP 503 is not an overloaded AI model),
+            # but keep the traceback in the saved run rather than dumping it into chat.
+            from cron.scheduler_failure_copy import monitor_source_failure_notice
+            deliver_content = monitor_source_failure_notice(
+                job.get("name") or job["id"], job["id"], err,
+            ) + _failure_streak_nudge(job)
         elif agent_declared:
             # The agent already diagnosed the failure in prose; the summarizer's substring
             # heuristics would re-diagnose it ("timed out" -> blame the model service, "401" ->

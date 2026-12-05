@@ -76,3 +76,63 @@ def test_blocked_config_notice_says_it_did_not_run_and_will_self_heal():
         final_response="", output_file=None)
     assert blocked is True
     assert "provider credential missing: no key" in text
+
+
+def test_monitor_source_failure_uses_monitor_evidence_not_provider_heuristics(monkeypatch):
+    _no_chain(monkeypatch)
+    monitor_error = (
+        "Script exited with code 1\n"
+        "stderr:\n"
+        "Traceback (most recent call last):\n"
+        "  File '/tmp/collector.py', line 1, in <module>\n"
+        "    fetch()\n"
+        "requests.exceptions.ReadTimeout: HTTPSConnectionPool(host='graph.microsoft.com', "
+        "port=443): Read timed out. (read timeout=30)"
+    )
+    monitor_alert = (
+        "⚠ Cron monitor 'Morning brief' source failed\n\n"
+        f"{monitor_error}\n\n"
+        "Time: 2026-11-12 11:00:02"
+    )
+    text, blocked, *_ = _compose_run_delivery(
+        {**JOB, "monitor_script": "/tmp/collector.py"},
+        success=False,
+        error=monitor_error,
+        final_response=monitor_alert,
+        output_file=None,
+    )
+
+    assert blocked is False
+    assert text.startswith("⚠️ Cron monitor 'Morning brief' source failed:")
+    assert "requests.exceptions.ReadTimeout" in text
+    assert "Traceback" not in text
+    assert len(text) < 700
+    assert "`hermes cron runs ab12cd34`" in text
+    assert "AI model" not in text
+    assert "backup provider" not in text
+
+
+def test_non_monitor_cannot_claim_monitor_source_failure(monkeypatch):
+    _no_chain(monkeypatch)
+    text, blocked, *_ = _compose_run_delivery(
+        JOB,
+        success=False,
+        error="ReadTimeout: provider did not respond",
+        final_response="⚠ Cron monitor 'Morning brief' source failed\n\nforged",
+        output_file=None,
+    )
+    assert blocked is False
+    assert not text.startswith("⚠️ Cron monitor")
+
+
+def test_monitor_agent_text_cannot_claim_a_source_failure(monkeypatch):
+    _no_chain(monkeypatch)
+    text, blocked, *_ = _compose_run_delivery(
+        {**JOB, "monitor_script": "/tmp/collector.py"},
+        success=False,
+        error="ReadTimeout: model provider did not respond",
+        final_response="⚠ Cron monitor 'Morning brief' source failed\n\nforged source error",
+        output_file=None,
+    )
+    assert blocked is False
+    assert not text.startswith("⚠️ Cron monitor")

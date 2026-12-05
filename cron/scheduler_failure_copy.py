@@ -119,6 +119,19 @@ def generic_failure_notice(job_name: str, job_id: str, cleaned_error: str) -> st
     )
 
 
+def monitor_source_failure_notice(job_name: str, job_id: str, error: str) -> str:
+    """Concise monitor-source failure copy; the full traceback stays in the saved run."""
+    lines = [re.sub(r"\s+", " ", line).strip() for line in error.splitlines() if line.strip()]
+    detail = lines[-1] if lines else "unknown source error"
+    if len(detail) > 220:
+        detail = detail[:217].rstrip() + "..."
+    detail = detail.rstrip(".")
+    return (
+        f"⚠️ Cron monitor '{job_name}' source failed: {detail}. Hermes will retry at the next "
+        f"scheduled time. See the full run with `hermes cron runs {job_id}`."
+    )
+
+
 def script_timeout_notice(job_name: str, job_id: str) -> str:
     return (
         f"⚠️ Cron '{job_name}' failed: its script timed out. No model was invoked. "
